@@ -64,6 +64,7 @@ details{border-top:1px solid var(--line);margin-top:28px;padding-top:12px}summar
 </section>
 <section id="view" hidden>
   <button id="back">一覧に戻る</button>
+  <button class="main" id="export">議事録を出力（Word）</button>
   <div class="row"><button id="share">共有</button><button id="copy">コピー</button><button id="redo">議事録だけ作り直す</button></div>
   <p id="note" class="sub" role="status"></p>
   <div id="doc"></div>
@@ -369,6 +370,56 @@ function asText(m) {
   sect("聞き直しが必要なところ", r.unclear, t => `- ${t.text}${at(t)}`);
   return o.join("\n");
 }
+/* ---------- Word（docx）で出力：文字起こしと録音は入れない ---------- */
+const xml = s => String(s ?? "").replace(/[\u0000-\u0008\u000b\u000c\u000e-\u001f]/g, "").replace(/[&<>"]/g, c => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" })[c]);
+function zip(files) {                                        // 圧縮なしの ZIP
+  const enc = new TextEncoder(), body = [], dir = []; let at = 0, dirLen = 0;
+  const crc = b => { let c = ~0; for (const x of b) { c ^= x; for (let k = 0; k < 8; k++) c = c >>> 1 ^ (c & 1 ? 0xedb88320 : 0); } return ~c >>> 0; };
+  for (const [name, text] of Object.entries(files)) {
+    const n = enc.encode(name), d = enc.encode(text), h = new DataView(new ArrayBuffer(30)), c = new DataView(new ArrayBuffer(46));
+    h.setUint32(0, 0x504b0304); c.setUint32(0, 0x504b0102); c.setUint16(4, 20, true);
+    for (const [v, o] of [[h, 4], [c, 6]]) { v.setUint16(o, 20, true); v.setUint16(o + 2, 0x800, true); v.setUint16(o + 8, 33, true); v.setUint32(o + 10, crc(d), true); v.setUint32(o + 14, d.length, true); v.setUint32(o + 18, d.length, true); v.setUint16(o + 22, n.length, true); }
+    c.setUint32(42, at, true); body.push(h, n, d); dir.push(c, n); at += 30 + n.length + d.length; dirLen += 46 + n.length;
+  }
+  const e = new DataView(new ArrayBuffer(22)), k = Object.keys(files).length;
+  e.setUint32(0, 0x504b0506); e.setUint16(8, k, true); e.setUint16(10, k, true); e.setUint32(12, dirLen, true); e.setUint32(16, at, true);
+  return new Blob([...body, ...dir, e], { type: "application/vnd.openxmlformats-officedocument.wordprocessingml.document" });
+}
+function asWord(m) {
+  const r = m.minutes, W = "http://schemas.openxmlformats.org/wordprocessingml/2006/main", R = "http://schemas.openxmlformats.org", HEAD = '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>';
+  const p = (s, style) => `<w:p>${style ? `<w:pPr><w:pStyle w:val="${style}"/></w:pPr>` : ""}<w:r><w:t xml:space="preserve">${xml(s)}</w:t></w:r></w:p>`;
+  const at = x => times(x).map(fmt).join("、") || "時刻不明", li = x => p(`${x.text}［${at(x)}］`, "Item");
+  const cols = [600, 4560, 1500, 1500, 1478];
+  const row = (cells, head) => `<w:tr><w:trPr><w:cantSplit/>${head ? "<w:tblHeader/>" : ""}</w:trPr>${cells.map((c, i) => `<w:tc><w:tcPr><w:tcW w:w="${cols[i]}" w:type="dxa"/>${head ? '<w:shd w:val="clear" w:color="auto" w:fill="E3EEF0"/>' : ""}</w:tcPr>${p(c, head ? "CellHead" : "Cell")}</w:tc>`).join("")}</w:tr>`;
+  const edge = ["top", "left", "bottom", "right", "insideH", "insideV"].map(s => `<w:${s} w:val="single" w:sz="4" w:space="0" w:color="A9B5B9"/>`).join("");
+  const table = a => `<w:tbl><w:tblPr><w:tblW w:w="9638" w:type="dxa"/><w:tblBorders>${edge}</w:tblBorders><w:tblLayout w:type="fixed"/><w:tblCellMar><w:left w:w="90" w:type="dxa"/><w:right w:w="90" w:type="dxa"/></w:tblCellMar></w:tblPr><w:tblGrid>${cols.map(c => `<w:gridCol w:w="${c}"/>`).join("")}</w:tblGrid>${row(["No", "内容", "担当", "期日", "録音の位置"], true)}${a.map((x, i) => row([i + 1, x.text, x.owner || "未定", x.due || "未定", at(x)])).join("")}</w:tbl>`;
+  const sect = (h, a, f) => a?.length ? p(h, "Heading1") + f(a) : "", list = a => a.map(li).join("");
+  const body = p(r.title, "Title") + p(`日時：${m.when || "未記入"}`) + p(`参加者：${m.who || "未記入"}`) + p(`録音：${m.name}（${fmt(m.duration)}）　※［ ］は録音の再生位置`) + p("") + p(r.summary)
+    + sect("ToDo", r.todos, table) + sect("決まったこと", r.decisions, list)
+    + sect("議題", r.topics, a => a.map((x, i) => p(`${i + 1}. ${x.title}`, "Heading2") + list(x.points || [])).join("")) + sect("聞き直しが必要なところ", r.unclear, list);
+  const st = (id, name, ppr, rpr) => `<w:style w:type="paragraph" w:styleId="${id}"><w:name w:val="${name}"/><w:basedOn w:val="Normal"/><w:pPr>${ppr}</w:pPr><w:rPr>${rpr}</w:rPr></w:style>`;
+  const styles = `${HEAD}<w:styles xmlns:w="${W}"><w:docDefaults><w:rPrDefault><w:rPr><w:rFonts w:ascii="Yu Gothic" w:hAnsi="Yu Gothic" w:eastAsia="Yu Gothic"/><w:sz w:val="21"/><w:lang w:val="en-US" w:eastAsia="ja-JP"/></w:rPr></w:rPrDefault></w:docDefaults><w:style w:type="paragraph" w:default="1" w:styleId="Normal"><w:name w:val="Normal"/><w:pPr><w:snapToGrid w:val="0"/><w:spacing w:after="60" w:line="340" w:lineRule="exact"/></w:pPr></w:style>`
+    + st("Title", "Title", '<w:spacing w:after="160" w:line="520" w:lineRule="exact"/>', '<w:b/><w:sz w:val="34"/>') + st("Heading1", "heading 1", '<w:keepNext/><w:spacing w:before="300" w:after="100" w:line="400" w:lineRule="exact"/><w:outlineLvl w:val="0"/>', '<w:b/><w:color w:val="0B6B7A"/><w:sz w:val="26"/>') + st("Heading2", "heading 2", '<w:keepNext/><w:spacing w:before="180" w:after="60"/><w:outlineLvl w:val="1"/>', '<w:b/><w:sz w:val="22"/>')
+    + st("Item", "Item", '<w:numPr><w:ilvl w:val="0"/><w:numId w:val="1"/></w:numPr>', "") + st("Cell", "Cell", '<w:spacing w:before="40" w:after="40" w:line="290" w:lineRule="exact"/>', '<w:sz w:val="19"/>') + st("CellHead", "CellHead", '<w:keepNext/><w:spacing w:before="40" w:after="40"/>', '<w:b/><w:sz w:val="19"/>') + "</w:styles>";
+  const type = "application/vnd.openxmlformats-officedocument.wordprocessingml.", rel = (i, t, to) => `<Relationship Id="rId${i}" Type="${R}/officeDocument/2006/relationships/${t}" Target="${to}"/>`, rels = s => `${HEAD}<Relationships xmlns="${R}/package/2006/relationships">${s}</Relationships>`;
+  return zip({
+    "[Content_Types].xml": `${HEAD}<Types xmlns="${R}/package/2006/content-types"><Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/><Default Extension="xml" ContentType="application/xml"/>${["document.main:document", "styles:styles", "numbering:numbering"].map(s => s.split(":")).map(([a, b]) => `<Override PartName="/word/${b}.xml" ContentType="${type}${a}+xml"/>`).join("")}</Types>`,
+    "_rels/.rels": rels(rel(1, "officeDocument", "word/document.xml")),
+    "word/_rels/document.xml.rels": rels(rel(1, "styles", "styles.xml") + rel(2, "numbering", "numbering.xml")),
+    "word/styles.xml": styles,
+    "word/numbering.xml": `${HEAD}<w:numbering xmlns:w="${W}"><w:abstractNum w:abstractNumId="0"><w:lvl w:ilvl="0"><w:start w:val="1"/><w:numFmt w:val="bullet"/><w:lvlText w:val="・"/><w:lvlJc w:val="left"/><w:pPr><w:ind w:left="320" w:hanging="320"/></w:pPr></w:lvl></w:abstractNum><w:num w:numId="1"><w:abstractNumId w:val="0"/></w:num></w:numbering>`,
+    "word/document.xml": `${HEAD}<w:document xmlns:w="${W}"><w:body>${body}<w:sectPr><w:pgSz w:w="11906" w:h="16838"/><w:pgMar w:top="1134" w:right="1134" w:bottom="1134" w:left="1134" w:header="567" w:footer="567" w:gutter="0"/></w:sectPr></w:body></w:document>`
+  });
+}
+const fileName = m => { const d = new Date(m.id), two = n => String(n).padStart(2, "0"); return `議事録_${(m.when?.match(/\d{4}\D\d{1,2}\D\d{1,2}/)?.[0].split(/\D/).map(two).join("")) || d.getFullYear() + two(d.getMonth() + 1) + two(d.getDate())}_${m.minutes.title.replace(/[\\/:*?"<>|\s]+/g, "_").slice(0, 40)}.docx`; };
+$("export").onclick = async () => {
+  try {
+    const f = new File([asWord(cur)], fileName(cur), { type: "application/vnd.openxmlformats-officedocument.wordprocessingml.document" });
+    if (navigator.canShare?.({ files: [f] })) { await navigator.share({ files: [f] }); return; }
+    const u = URL.createObjectURL(f), a = el("a", { href: u, download: f.name }); document.body.append(a); a.click(); a.remove(); setTimeout(() => URL.revokeObjectURL(u), 60000);
+    $("note").textContent = "議事録を保存しました。";
+  } catch (e) { if (e.name !== "AbortError") { console.error(e); $("note").textContent = "出力できませんでした。もう一度押してください。"; } }
+};
 $("audio").ontimeupdate = () => { if (!cur) return; const t = $("audio").currentTime, k = cur.lines.findLastIndex(l => l.s <= t + .3); [...$("lines").children].forEach((e, i) => e.classList.toggle("now", i === k)); };
 $("q").oninput = () => { const q = $("q").value.trim().toLowerCase(); [...$("lines").children].forEach((e, i) => e.hidden = !!q && !cur.lines[i].x.toLowerCase().includes(q)); };
 $("back").onclick = () => { $("audio").pause(); $("view").hidden = true; $("player").hidden = true; $("home").hidden = false; list(); };
