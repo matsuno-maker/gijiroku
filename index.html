@@ -361,13 +361,12 @@ function show(m) {
   scrollTo(0, 0);
 }
 function asText(m) {
-  const r = m.minutes, o = [`# ${r.title}`, "", `日時：${m.when || "未記入"}`, `参加者：${m.who || "未記入"}`, `録音：${m.name}（${fmt(m.duration)}）　※[ ] は録音の再生位置`, "", r.summary];
-  const at = x => { const t = times(x); return t.length ? ` [${t.map(fmt).join("、")}]` : "（時刻不明）"; };
+  const r = m.minutes, o = [`# ${r.title}`, "", `日時：${m.when || "未記入"}`, `参加者：${m.who || "未記入"}`, "", r.summary];
   const sect = (h, a, f) => { if (a?.length) o.push("", `## ${h}`, ...a.flatMap(f)); };
-  sect("ToDo", r.todos, t => `- ${t.text}（担当：${t.owner || "未定"}、期日：${t.due || "未定"}）${at(t)}`);
-  sect("決まったこと", r.decisions, t => `- ${t.text}${at(t)}`);
-  sect("議題", r.topics, t => ["", `### ${r.topics.indexOf(t) + 1}. ${t.title}`, ...(t.points || []).map(p => `- ${p.text}${at(p)}`)]);
-  sect("聞き直しが必要なところ", r.unclear, t => `- ${t.text}${at(t)}`);
+  sect("ToDo", r.todos, t => `- ${t.text}（担当：${t.owner || "未定"}、期日：${t.due || "未定"}）`);
+  sect("決まったこと", r.decisions, t => `- ${t.text}`);
+  sect("議題", r.topics, t => ["", `### ${r.topics.indexOf(t) + 1}. ${t.title}`, ...(t.points || []).map(p => `- ${p.text}`)]);
+  sect("聞き直しが必要なところ", r.unclear, t => `- ${t.text}`);
   return o.join("\n");
 }
 /* ---------- Word（docx）で出力：文字起こしと録音は入れない ---------- */
@@ -388,13 +387,13 @@ function zip(files) {                                        // 圧縮なしの 
 function asWord(m) {
   const r = m.minutes, W = "http://schemas.openxmlformats.org/wordprocessingml/2006/main", R = "http://schemas.openxmlformats.org", HEAD = '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>';
   const p = (s, style) => `<w:p>${style ? `<w:pPr><w:pStyle w:val="${style}"/></w:pPr>` : ""}<w:r><w:t xml:space="preserve">${xml(s)}</w:t></w:r></w:p>`;
-  const at = x => times(x).map(fmt).join("、") || "時刻不明", li = x => p(`${x.text}［${at(x)}］`, "Item");
-  const cols = [600, 4560, 1500, 1500, 1478];
+  const li = x => p(x.text, "Item");
+  const cols = [600, 5638, 1700, 1700];
   const row = (cells, head) => `<w:tr><w:trPr><w:cantSplit/>${head ? "<w:tblHeader/>" : ""}</w:trPr>${cells.map((c, i) => `<w:tc><w:tcPr><w:tcW w:w="${cols[i]}" w:type="dxa"/>${head ? '<w:shd w:val="clear" w:color="auto" w:fill="E3EEF0"/>' : ""}</w:tcPr>${p(c, head ? "CellHead" : "Cell")}</w:tc>`).join("")}</w:tr>`;
   const edge = ["top", "left", "bottom", "right", "insideH", "insideV"].map(s => `<w:${s} w:val="single" w:sz="4" w:space="0" w:color="A9B5B9"/>`).join("");
-  const table = a => `<w:tbl><w:tblPr><w:tblW w:w="9638" w:type="dxa"/><w:tblBorders>${edge}</w:tblBorders><w:tblLayout w:type="fixed"/><w:tblCellMar><w:left w:w="90" w:type="dxa"/><w:right w:w="90" w:type="dxa"/></w:tblCellMar></w:tblPr><w:tblGrid>${cols.map(c => `<w:gridCol w:w="${c}"/>`).join("")}</w:tblGrid>${row(["No", "内容", "担当", "期日", "録音の位置"], true)}${a.map((x, i) => row([i + 1, x.text, x.owner || "未定", x.due || "未定", at(x)])).join("")}</w:tbl>`;
+  const table = a => `<w:tbl><w:tblPr><w:tblW w:w="9638" w:type="dxa"/><w:tblBorders>${edge}</w:tblBorders><w:tblLayout w:type="fixed"/><w:tblCellMar><w:left w:w="90" w:type="dxa"/><w:right w:w="90" w:type="dxa"/></w:tblCellMar></w:tblPr><w:tblGrid>${cols.map(c => `<w:gridCol w:w="${c}"/>`).join("")}</w:tblGrid>${row(["No", "内容", "担当", "期日"], true)}${a.map((x, i) => row([i + 1, x.text, x.owner || "未定", x.due || "未定"])).join("")}</w:tbl>`;
   const sect = (h, a, f) => a?.length ? p(h, "Heading1") + f(a) : "", list = a => a.map(li).join("");
-  const body = p(r.title, "Title") + p(`日時：${m.when || "未記入"}`) + p(`参加者：${m.who || "未記入"}`) + p(`録音：${m.name}（${fmt(m.duration)}）　※［ ］は録音の再生位置`) + p("") + p(r.summary)
+  const body = p(r.title, "Title") + p(`日時：${m.when || "未記入"}`) + p(`参加者：${m.who || "未記入"}`) + p("") + p(r.summary)
     + sect("ToDo", r.todos, table) + sect("決まったこと", r.decisions, list)
     + sect("議題", r.topics, a => a.map((x, i) => p(`${i + 1}. ${x.title}`, "Heading2") + list(x.points || [])).join("")) + sect("聞き直しが必要なところ", r.unclear, list);
   const st = (id, name, ppr, rpr) => `<w:style w:type="paragraph" w:styleId="${id}"><w:name w:val="${name}"/><w:basedOn w:val="Normal"/><w:pPr>${ppr}</w:pPr><w:rPr>${rpr}</w:rPr></w:style>`;
